@@ -200,8 +200,10 @@ export class Validator {
         if (plan.sectionPresence.modified) sectionNames.push('## MODIFIED Requirements');
         if (plan.sectionPresence.removed) sectionNames.push('## REMOVED Requirements');
         if (plan.sectionPresence.renamed) sectionNames.push('## RENAMED Requirements');
+        if (plan.sectionPresence.renamedScenarios) sectionNames.push('## RENAMED Scenarios');
         const hasSections = sectionNames.length > 0;
-        const hasEntries = plan.added.length + plan.modified.length + plan.removed.length + plan.renamed.length > 0;
+        const hasEntries =
+          plan.added.length + plan.modified.length + plan.removed.length + plan.renamed.length + plan.renamedScenarios.length > 0;
         if (!hasEntries) {
           if (hasSections) emptySectionSpecs.push({ path: entryPath, sections: sectionNames });
           else missingHeaderSpecs.push(entryPath);
@@ -292,6 +294,19 @@ export class Validator {
             issues.push({ level: 'ERROR', path: entryPath, message: `Duplicate TO in RENAMED: "${to}"` });
           } else {
             renamedTo.add(toKey);
+          }
+        }
+
+        // Validate RENAMED Scenarios entries (only the new section's own shape;
+        // whether FROM/TO exist is checked against the baseline on archive)
+        for (const rs of plan.renamedScenarios) {
+          totalDeltas++;
+          if (rs.incomplete) {
+            issues.push({
+              level: 'ERROR',
+              path: entryPath,
+              message: `RENAMED Scenarios entry is missing ${rs.incomplete}; each entry needs REQUIREMENT, FROM and TO lines`,
+            });
           }
         }
 

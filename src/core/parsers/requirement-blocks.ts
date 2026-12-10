@@ -126,17 +126,30 @@ export interface SkippedHeader {
   line: number; // 1-based line number in the delta file
 }
 
+export interface RenamedScenario {
+  requirement: string;
+  from: string;
+  to: string;
+  // Set when the entry is not a full REQUIREMENT/FROM/TO triple; the apply
+  // and validate steps report it instead of silently dropping the entry.
+  incomplete?: string;
+}
+
 export interface DeltaPlan {
   added: RequirementBlock[];
   modified: RequirementBlock[];
   removed: string[]; // requirement names
   renamed: Array<{ from: string; to: string }>;
+  // `## RENAMED Scenarios`: rename a scenario header inside one requirement
+  // (named as it stands after RENAMED Requirements of the same delta).
+  renamedScenarios: RenamedScenario[];
   skippedHeaders: SkippedHeader[]; // non-canonical ### headers the reader skipped
   sectionPresence: {
     added: boolean;
     modified: boolean;
     removed: boolean;
     renamed: boolean;
+    renamedScenarios: boolean;
   };
 }
 
@@ -169,6 +182,7 @@ export function parseDeltaSpec(content: string): DeltaPlan {
   const modifiedLookup = getSectionCaseInsensitive(sections, 'MODIFIED Requirements');
   const removedLookup = getSectionCaseInsensitive(sections, 'REMOVED Requirements');
   const renamedLookup = getSectionCaseInsensitive(sections, 'RENAMED Requirements');
+  const renamedScenariosLookup = getSectionCaseInsensitive(sections, 'RENAMED Scenarios');
   const skippedHeaders: SkippedHeader[] = [];
   const added = parseRequirementBlocksFromSection(addedLookup.body, {
     section: addedLookup.title,
@@ -182,18 +196,21 @@ export function parseDeltaSpec(content: string): DeltaPlan {
   });
   const removedNames = parseRemovedNames(removedLookup.body);
   const renamedPairs = parseRenamedPairs(renamedLookup.body);
+  const renamedScenarios = parseRenamedScenarios(renamedScenariosLookup.body);
   skippedHeaders.sort((a, b) => a.line - b.line);
   return {
     added,
     modified,
     removed: removedNames,
     renamed: renamedPairs,
+    renamedScenarios,
     skippedHeaders,
     sectionPresence: {
       added: addedLookup.found,
       modified: modifiedLookup.found,
       removed: removedLookup.found,
       renamed: renamedLookup.found,
+      renamedScenarios: renamedScenariosLookup.found,
     },
   };
 }
@@ -322,4 +339,51 @@ function parseRenamedPairs(sectionBody: SectionBody): Array<{ from: string; to: 
     }
   }
   return pairs;
+}
+
+/**
+ * Parse `## RENAMED Scenarios` entries — triples of
+ *   - REQUIREMENT: `### Requirement: <name>`
+ *   - FROM: `#### Scenario: <old>`
+ *   - TO: `#### Scenario: <new>`
+ * A REQUIREMENT line starts a new entry; an entry missing any part is kept
+ * with `incomplete` set so callers can report it loudly.
+ */
+function parseRenamedScenarios(sectionBody: SectionBody): RenamedScenario[] {
+  const { lines, fenceMask } = sectionBody;
+  if (lines.length === 0) return [];
+  const entries: RenamedScenario[] = [];
+  let current: { requirement?: string; from?: string; to?: string } | null = null;
+  const flush = (): void => {
+    if (!current) return;
+    const missing = (['requirement', 'from', 'to'] as const).filter((k) => !current![k]);
+    entries.push({
+      requirement: current.requirement ?? '',
+      from: current.from ?? '',
+      to: current.to ?? '',
+      ...(missing.length > 0 ? { incomplete: missing.map((k) => k.toUpperCase()).join(', ') } : {}),
+    });
+    current = null;
+  };
+  for (let i = 0; i < lines.length; i++) {
+    if (fenceMask[i]) continue;
+    const line = lines[i];
+    const reqMatch = line.match(/^\s*-?\s*REQUIREMENT:\s*`?###\s*Requirement:\s*(.+?)`?\s*$/);
+    const fromMatch = line.match(/^\s*-?\s*FROM:\s*`?####\s*Scenario:\s*(.+?)`?\s*$/);
+    const toMatch = line.match(/^\s*-?\s*TO:\s*`?####\s*Scenario:\s*(.+?)`?\s*$/);
+    if (reqMatch) {
+      flush();
+      current = { requirement: normalizeRequirementName(reqMatch[1]) };
+    } else if (fromMatch || toMatch) {
+      if (!current) current = {};
+      const key = fromMatch ? 'from' : 'to';
+      if (current[key]) {
+        flush();
+        current = {};
+      }
+      current[key] = (fromMatch ?? toMatch)![1].trim();
+    }
+  }
+  flush();
+  return entries;
 }
