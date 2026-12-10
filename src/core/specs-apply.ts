@@ -202,7 +202,8 @@ export async function buildUpdatedSpec(
       `${specName} validation failed - requirement present in multiple sections (${c.a} and ${c.b}) for header "### Requirement: ${c.name}"`
     );
   }
-  const hasAnyDelta = plan.added.length + plan.modified.length + plan.removed.length + plan.renamed.length > 0;
+  const hasAnyDelta =
+    plan.added.length + plan.modified.length + plan.removed.length + plan.renamed.length + plan.renamedScenarios.length > 0;
   if (!hasAnyDelta) {
     throw new Error(
       `Delta parsing found no operations for ${update.id}. ` +
@@ -234,7 +235,7 @@ export async function buildUpdatedSpec(
   } catch {
     // Target spec does not exist; MODIFIED and RENAMED are not allowed for new specs
     // REMOVED will be ignored with a warning since there's nothing to remove
-    if (plan.modified.length > 0 || plan.renamed.length > 0) {
+    if (plan.modified.length > 0 || plan.renamed.length > 0 || plan.renamedScenarios.length > 0) {
       throw new Error(
         `${specName}: target spec does not exist; only ADDED requirements are allowed for new specs. MODIFIED and RENAMED operations require an existing spec.`
       );
@@ -323,6 +324,40 @@ export async function buildUpdatedSpec(
     };
     nameToBlock.delete(from);
     nameToBlock.set(to, renamedBlock);
+    renamedApplied++;
+  }
+
+  // RENAMED Scenarios — after requirement renames (an entry names the
+  // requirement as it stands after them), before MODIFIED (so the dropped-
+  // scenario check below compares against the renamed baseline). Counted
+  // with renames.
+  const modifiedByKey = new Map(plan.modified.map((m) => [normalizeRequirementName(m.name), m] as const));
+  for (const rs of plan.renamedScenarios) {
+    if (rs.incomplete) {
+      throw new Error(
+        `${specName} RENAMED Scenarios failed - entry is missing ${rs.incomplete}; each entry needs REQUIREMENT, FROM and TO lines`
+      );
+    }
+    const label = `${specName} RENAMED Scenarios failed for "### Requirement: ${rs.requirement}"`;
+    const key = normalizeRequirementName(rs.requirement);
+    const block = nameToBlock.get(key);
+    if (!block) {
+      throw new Error(`${label} - requirement not found`);
+    }
+    const scenarioNames = parseScenarioBlocks(block.raw).map((sc) => sc.name);
+    if (!scenarioNames.includes(rs.from)) {
+      throw new Error(`${label} - source scenario "#### Scenario: ${rs.from}" not found`);
+    }
+    if (scenarioNames.includes(rs.to)) {
+      throw new Error(`${label} - target scenario "#### Scenario: ${rs.to}" already exists`);
+    }
+    const mod = modifiedByKey.get(key);
+    if (mod && !parseScenarioBlocks(mod.raw).some((sc) => sc.name === rs.to)) {
+      throw new Error(
+        `${label} - MODIFIED block of this requirement does not contain "#### Scenario: ${rs.to}"`
+      );
+    }
+    nameToBlock.set(key, { ...block, raw: renameScenarioHeader(block.raw, rs.from, rs.to) });
     renamedApplied++;
   }
 
@@ -594,6 +629,20 @@ function findMissingCurrentScenarios(current: RequirementBlock, incoming: Requir
     }
   }
   return missing;
+}
+
+function renameScenarioHeader(requirementRaw: string, from: string, to: string): string {
+  const lines = requirementRaw.split('\n');
+  const mask = buildCodeFenceMask(lines);
+  for (let i = 0; i < lines.length; i++) {
+    if (mask[i]) continue;
+    const m = lines[i].match(/^####\s*Scenario:\s*(.+)\s*$/);
+    if (m && m[1].trim() === from) {
+      lines[i] = `#### Scenario: ${to}`;
+      break;
+    }
+  }
+  return lines.join('\n');
 }
 
 function parseScenarioBlocks(requirementRaw: string): ScenarioBlock[] {

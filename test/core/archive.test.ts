@@ -392,6 +392,81 @@ Then expected result happens`;
       expect(untouched).toBe(mainSpecContent);
     });
 
+    describe('RENAMED Scenarios (PDLC-3942)', () => {
+      const canon = `# login Specification\n\n## Purpose\nLogin.\n\n## Requirements\n\n### Requirement: Login\nThe system SHALL let a user log in.\n\n#### Scenario: Old name\n- **WHEN** the user logs in\n- **THEN** a session starts\n\n#### Scenario: Keep\n- **WHEN** the password is wrong\n- **THEN** login is refused\n`;
+      const renameEntry = (from: string, to: string) =>
+        `## RENAMED Scenarios\n\n- REQUIREMENT: \`### Requirement: Login\`\n- FROM: \`#### Scenario: ${from}\`\n- TO: \`#### Scenario: ${to}\`\n`;
+      async function setup(changeName: string, delta: string) {
+        const changeSpecDir = path.join(tempDir, 'openspec', 'changes', changeName, 'specs', 'login');
+        await fs.mkdir(changeSpecDir, { recursive: true });
+        await fs.writeFile(path.join(changeSpecDir, 'spec.md'), delta);
+        const mainSpecDir = path.join(tempDir, 'openspec', 'specs', 'login');
+        await fs.mkdir(mainSpecDir, { recursive: true });
+        await fs.writeFile(path.join(mainSpecDir, 'spec.md'), canon);
+        return path.join(mainSpecDir, 'spec.md');
+      }
+      async function expectAbort(changeName: string, mainSpec: string, message: string) {
+        await archiveCommand.execute(changeName, { yes: true, noValidate: true });
+        expect(console.log).toHaveBeenCalledWith(expect.stringContaining(message));
+        expect(process.exitCode).toBe(1);
+        expect(await fs.readFile(mainSpec, 'utf-8')).toBe(canon);
+      }
+
+      it('applies a scenario rename together with MODIFIED of the same requirement', async () => {
+        const delta =
+          renameEntry('Old name', 'New name') +
+          `\n## MODIFIED Requirements\n\n### Requirement: Login\nThe system SHALL let a user log in with a password.\n\n#### Scenario: New name\n- **WHEN** the user logs in\n- **THEN** a session starts\n\n#### Scenario: Keep\n- **WHEN** the password is wrong\n- **THEN** login is refused\n`;
+        const mainSpec = await setup('rename-scenario-modified', delta);
+        await archiveCommand.execute('rename-scenario-modified', { yes: true, noValidate: true });
+        expect(process.exitCode).toBeUndefined();
+        const updated = await fs.readFile(mainSpec, 'utf-8');
+        expect(updated).toContain('#### Scenario: New name');
+        expect(updated).not.toContain('#### Scenario: Old name');
+        expect(updated).toContain('with a password');
+      });
+
+      it('renames a scenario header in the baseline when the requirement is not MODIFIED', async () => {
+        const mainSpec = await setup('rename-scenario-only', `# Login - Changes\n\n${renameEntry('Old name', 'New name')}`);
+        await archiveCommand.execute('rename-scenario-only', { yes: true, noValidate: true });
+        expect(process.exitCode).toBeUndefined();
+        // Only the header changes; blank-line layout is the rebuild's own normalization.
+        const squash = (t: string) => t.replace(/\n+/g, '\n').trim();
+        expect(squash(await fs.readFile(mainSpec, 'utf-8'))).toBe(
+          squash(canon.replace('#### Scenario: Old name', '#### Scenario: New name'))
+        );
+      });
+
+      it('aborts when FROM is not a scenario of the requirement', async () => {
+        const mainSpec = await setup('rename-scenario-no-from', renameEntry('Missing', 'New name'));
+        await expectAbort('rename-scenario-no-from', mainSpec, 'RENAMED Scenarios failed for "### Requirement: Login" - source scenario "#### Scenario: Missing" not found');
+      });
+
+      it('aborts when TO already names a scenario of the requirement', async () => {
+        const mainSpec = await setup('rename-scenario-to-taken', renameEntry('Old name', 'Keep'));
+        await expectAbort('rename-scenario-to-taken', mainSpec, 'RENAMED Scenarios failed for "### Requirement: Login" - target scenario "#### Scenario: Keep" already exists');
+      });
+
+      it('aborts when the MODIFIED block of the requirement lacks TO', async () => {
+        const delta =
+          renameEntry('Old name', 'New name') +
+          `\n## MODIFIED Requirements\n\n### Requirement: Login\nThe system SHALL let a user log in.\n\n#### Scenario: Old name\n- **WHEN** the user logs in\n- **THEN** a session starts\n\n#### Scenario: Keep\n- **WHEN** the password is wrong\n- **THEN** login is refused\n`;
+        const mainSpec = await setup('rename-scenario-mod-no-to', delta);
+        await expectAbort('rename-scenario-mod-no-to', mainSpec, 'RENAMED Scenarios failed for "### Requirement: Login" - MODIFIED block of this requirement does not contain "#### Scenario: New name"');
+      });
+
+      it('aborts on an entry without REQUIREMENT', async () => {
+        const mainSpec = await setup('rename-scenario-incomplete', `## RENAMED Scenarios\n\n- FROM: \`#### Scenario: Old name\`\n- TO: \`#### Scenario: New name\`\n`);
+        await expectAbort('rename-scenario-incomplete', mainSpec, 'RENAMED Scenarios failed - entry is missing REQUIREMENT');
+      });
+
+      it('validate --strict accepts a delta whose only section is RENAMED Scenarios', async () => {
+        await setup('rename-scenario-validate', `# Login - Changes\n\n${renameEntry('Old name', 'New name')}`);
+        const report = await new Validator(true).validateChangeDeltaSpecs(path.join(tempDir, 'openspec', 'changes', 'rename-scenario-validate'));
+        expect(report.issues).toEqual([]);
+        expect(report.valid).toBe(true);
+      });
+    });
+
     it('should abort when REMOVED names the FROM side of a RENAMED in the same delta', async () => {
       // Contradictory delta: you cannot both rename and remove the same
       // requirement. This used to fail incidentally at apply time (the rename
