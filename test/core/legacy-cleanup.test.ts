@@ -17,6 +17,9 @@ import {
   formatDetectionSummary,
   formatProjectMdMigrationHint,
   getToolsFromLegacyArtifacts,
+  legacyCleanupDeletesOnlyReleasedOutput,
+  reachesWithoutLink,
+  omitToolLegacyArtifacts,
   LEGACY_CONFIG_FILES,
   LEGACY_GLOBAL_SLASH_COMMAND_PATHS,
   LEGACY_SLASH_COMMAND_PATHS,
@@ -24,6 +27,8 @@ import {
 import { OPENSPEC_MARKERS } from '../../src/core/config.js';
 import { CommandAdapterRegistry } from '../../src/core/command-generation/registry.js';
 import { resolveCommandSurfaceCapability } from '../../src/core/command-surface.js';
+import { ALL_WORKFLOWS } from '../../src/core/profiles.js';
+import { releasedCodexPrompt } from '../helpers/released-codex-prompt.js';
 
 describe('legacy-cleanup', () => {
   let testDir: string;
@@ -268,7 +273,7 @@ ${OPENSPEC_MARKERS.end}`);
     it('should detect legacy Claude slash command directory', async () => {
       const dirPath = path.join(testDir, '.claude', 'commands', 'openspec');
       await fs.mkdir(dirPath, { recursive: true });
-      await fs.writeFile(path.join(dirPath, 'proposal.md'), 'content');
+      await fs.writeFile(path.join(dirPath, 'proposal.md'), '<!-- OPENSPEC:START -->\ncontent\n<!-- OPENSPEC:END -->\n');
 
       const result = await detectLegacySlashCommands(testDir);
       expect(result.directories).toContain('.claude/commands/openspec');
@@ -389,6 +394,59 @@ ${OPENSPEC_MARKERS.end}`);
       expect(result.files).toContain('.opencode/command/openspec-new.md');
     });
 
+    it('should detect Kilo workflows from the legacy command directory', async () => {
+      const dirPath = path.join(testDir, '.kilocode', 'workflows');
+      await fs.mkdir(dirPath, { recursive: true });
+      await fs.writeFile(path.join(dirPath, 'opsx-propose.md'), 'content');
+      await fs.writeFile(path.join(dirPath, 'openspec-apply.md'), 'content');
+      await fs.writeFile(path.join(dirPath, 'opsx-custom.md'), 'user content');
+      await fs.writeFile(path.join(dirPath, 'openspec-custom.md'), 'user content');
+
+      const result = await detectLegacySlashCommands(testDir);
+      expect(result.files).toContain('.kilocode/workflows/opsx-propose.md');
+      expect(result.files).toContain('.kilocode/workflows/openspec-apply.md');
+      expect(result.files).not.toContain('.kilocode/workflows/opsx-custom.md');
+      expect(result.files).not.toContain('.kilocode/workflows/openspec-custom.md');
+    });
+
+    it('should detect legacy CoStrict command files without claiming their directory', async () => {
+      const dirPath = path.join(testDir, '.cospec', 'openspec', 'commands');
+      await fs.mkdir(dirPath, { recursive: true });
+      await fs.writeFile(path.join(dirPath, 'openspec-proposal.md'), 'content');
+      await fs.writeFile(path.join(dirPath, 'openspec-apply.md'), 'content');
+      await fs.writeFile(path.join(dirPath, 'openspec-archive.md'), 'content');
+
+      const result = await detectLegacySlashCommands(testDir);
+      expect(result.files).toContain('.cospec/openspec/commands/openspec-proposal.md');
+      expect(result.files).toContain('.cospec/openspec/commands/openspec-apply.md');
+      expect(result.files).toContain('.cospec/openspec/commands/openspec-archive.md');
+      expect(result.directories).not.toContain('.cospec/openspec/commands');
+    });
+
+    it('should not report any file a current command adapter writes as a legacy artifact', async () => {
+      // Codex is the only legacy tool id with no adapter, so it is the only
+      // entry with no current output for this invariant to compare against.
+      const withoutAdapter = Object.keys(LEGACY_SLASH_COMMAND_PATHS).filter(
+        (toolId) => !CommandAdapterRegistry.has(toolId)
+      );
+      expect(withoutAdapter).toEqual(['codex']);
+
+      const currentFiles = CommandAdapterRegistry.getAll().flatMap((adapter) =>
+        ALL_WORKFLOWS.map((workflowId) => adapter.getFilePath(workflowId))
+      );
+      expect(currentFiles.every((filePath) => !path.isAbsolute(filePath))).toBe(true);
+
+      for (const relativePath of currentFiles) {
+        const filePath = path.join(testDir, relativePath);
+        await fs.mkdir(path.dirname(filePath), { recursive: true });
+        await fs.writeFile(filePath, 'current command output');
+      }
+
+      const result = await detectLegacySlashCommands(testDir);
+      expect(result.files).toEqual([]);
+      expect(result.directories).toEqual([]);
+    });
+
     it('should not include managed global Codex prompt files in repo-local slash command detection', async () => {
       const promptDir = getCodexPromptDir();
       await fs.mkdir(promptDir, { recursive: true });
@@ -504,8 +562,8 @@ ${OPENSPEC_MARKERS.end}`);
     it('should detect allowlisted global Codex prompts separately from repo-local slash commands', async () => {
       const promptDir = getCodexPromptDir();
       await fs.mkdir(promptDir, { recursive: true });
-      await fs.writeFile(path.join(promptDir, 'opsx-explore.md'), 'prompt generated by an older OpenSpec version');
-      await fs.writeFile(path.join(promptDir, 'opsx-update.md'), 'legacy update prompt');
+      await fs.writeFile(path.join(promptDir, 'opsx-explore.md'), releasedCodexPrompt('opsx-explore.md'));
+      await fs.writeFile(path.join(promptDir, 'opsx-update.md'), releasedCodexPrompt('opsx-update.md'));
       await fs.writeFile(path.join(promptDir, 'opsx-review.md'), 'user');
       await fs.writeFile(path.join(promptDir, 'openspec-proposal.md'), 'managed');
       await fs.writeFile(path.join(promptDir, 'my-custom-prompt.md'), 'user');
@@ -520,17 +578,18 @@ ${OPENSPEC_MARKERS.end}`);
       expect(result.slashCommandFiles).not.toContain(path.join(promptDir, 'opsx-explore.md'));
     });
 
-    it('should detect exact allowlisted global Codex filenames regardless of template revision', async () => {
+    it('should leave a global Codex prompt with an OpenSpec name but the user\'s text', async () => {
       const promptDir = getCodexPromptDir();
       await fs.mkdir(promptDir, { recursive: true });
       await fs.writeFile(
         path.join(promptDir, 'opsx-explore.md'),
         '# custom explore prompt\n\nThis is not an OpenSpec generated Codex prompt.\n'
       );
+      await fs.writeFile(path.join(promptDir, 'opsx-apply.md'), `${releasedCodexPrompt('opsx-apply.md')}\nOur step.\n`);
 
       const result = await detectLegacyArtifacts(testDir);
 
-      expect(result.globalSlashCommandFiles).toContain(path.join(promptDir, 'opsx-explore.md'));
+      expect(result.globalSlashCommandFiles).toEqual([]);
     });
   });
 
@@ -572,7 +631,7 @@ ${OPENSPEC_MARKERS.end}`);
     it('should delete legacy slash command directories', async () => {
       const dirPath = path.join(testDir, '.claude', 'commands', 'openspec');
       await fs.mkdir(dirPath, { recursive: true });
-      await fs.writeFile(path.join(dirPath, 'proposal.md'), 'content');
+      await fs.writeFile(path.join(dirPath, 'proposal.md'), '<!-- OPENSPEC:START -->\ncontent\n<!-- OPENSPEC:END -->\n');
 
       const detection = await detectLegacyArtifacts(testDir);
       const result = await cleanupLegacyArtifacts(testDir, detection);
@@ -594,6 +653,26 @@ ${OPENSPEC_MARKERS.end}`);
 
       expect(result.deletedFiles).toContain('.cursor/commands/openspec-proposal.md');
       await expect(fs.access(filePath)).rejects.toThrow();
+    });
+
+    it('should delete legacy CoStrict command files without emptying their directory', async () => {
+      const dirPath = path.join(testDir, '.cospec', 'openspec', 'commands');
+      await fs.mkdir(dirPath, { recursive: true });
+      const legacyFile = path.join(dirPath, 'openspec-proposal.md');
+      const currentFile = path.join(dirPath, 'opsx-propose.md');
+      const userFile = path.join(dirPath, 'my-team-command.md');
+      await fs.writeFile(legacyFile, 'content');
+      await fs.writeFile(currentFile, 'content');
+      await fs.writeFile(userFile, 'content');
+
+      const detection = await detectLegacyArtifacts(testDir);
+      const result = await cleanupLegacyArtifacts(testDir, detection);
+
+      expect(result.deletedFiles).toContain('.cospec/openspec/commands/openspec-proposal.md');
+      expect(result.deletedDirs).not.toContain('.cospec/openspec/commands');
+      await expect(fs.access(legacyFile)).rejects.toThrow();
+      await expect(fs.access(currentFile)).resolves.not.toThrow();
+      await expect(fs.access(userFile)).resolves.not.toThrow();
     });
 
     it('should delete openspec/AGENTS.md', async () => {
@@ -679,7 +758,7 @@ ${OPENSPEC_MARKERS.end}`);
       const legacyPrompt = path.join(promptDir, 'openspec-proposal.md');
       const unmanagedPrompt = path.join(promptDir, 'personal.md');
       await fs.mkdir(promptDir, { recursive: true });
-      await fs.writeFile(managedPrompt, 'legacy apply prompt');
+      await fs.writeFile(managedPrompt, releasedCodexPrompt('opsx-apply.md'));
       await fs.writeFile(customOpsxPrompt, 'user');
       await fs.writeFile(legacyPrompt, 'managed');
       await fs.writeFile(unmanagedPrompt, 'user');
@@ -696,20 +775,17 @@ ${OPENSPEC_MARKERS.end}`);
       await expect(fs.access(unmanagedPrompt)).resolves.not.toThrow();
     });
 
-    it('should remove exact allowlisted global Codex filenames when their content differs', async () => {
+    it('should keep an edited global Codex prompt with an OpenSpec name', async () => {
       const promptDir = getCodexPromptDir();
       const customizedManagedName = path.join(promptDir, 'opsx-apply.md');
       await fs.mkdir(promptDir, { recursive: true });
-      await fs.writeFile(
-        customizedManagedName,
-        '# customized legacy apply prompt\n'
-      );
+      await fs.writeFile(customizedManagedName, `${releasedCodexPrompt('opsx-apply.md')}\nOur step.\n`);
 
       const detection = await detectLegacyArtifacts(testDir);
       const result = await cleanupLegacyArtifacts(testDir, detection);
 
-      expect(result.deletedFiles).toContain(customizedManagedName);
-      await expect(fs.access(customizedManagedName)).rejects.toThrow();
+      expect(result.deletedFiles).not.toContain(customizedManagedName);
+      await expect(fs.access(customizedManagedName)).resolves.not.toThrow();
     });
 
     it('should skip unmanaged global prompt paths in stale detection objects', async () => {
@@ -748,6 +824,160 @@ ${OPENSPEC_MARKERS.end}`);
     });
   });
 
+  // Legacy cleanup builds paths by joining folder names. A folder on the way
+  // that is a link (`.clinerules/workflows` pointing at another project) must
+  // never lead it to files outside this project: not when finding them, not
+  // when judging them safe to remove without asking, and not when deleting.
+  describe('folders reached through a link', () => {
+    // Windows makes directory links as junctions, which need no privilege.
+    const linkDir = (target: string, at: string) =>
+      fs.symlink(target, at, process.platform === 'win32' ? 'junction' : 'dir');
+    const command = (name: string) =>
+      `${OPENSPEC_MARKERS.start}\n${name}\n${OPENSPEC_MARKERS.end}\n`;
+    let outside: string;
+
+    beforeEach(async () => {
+      outside = path.join(testDir, 'outside');
+      await fs.mkdir(outside, { recursive: true });
+    });
+
+    async function outsideFiles(): Promise<string[]> {
+      return (await fs.readdir(outside)).sort();
+    }
+
+    describe('reachesWithoutLink', () => {
+      it('accepts a plain path, and one whose end is missing', async () => {
+        await fs.mkdir(path.join(testDir, '.clinerules', 'workflows'), { recursive: true });
+        expect(await reachesWithoutLink(testDir, '.clinerules/workflows')).toBe(true);
+        expect(await reachesWithoutLink(testDir, '.clinerules/workflows/missing.md')).toBe(true);
+      });
+
+      it('refuses a linked folder anywhere on the way, and a linked end', async () => {
+        await fs.mkdir(path.join(testDir, '.clinerules'), { recursive: true });
+        await linkDir(outside, path.join(testDir, '.clinerules', 'workflows'));
+        expect(await reachesWithoutLink(testDir, '.clinerules/workflows')).toBe(false);
+        expect(await reachesWithoutLink(testDir, '.clinerules/workflows/a.md')).toBe(false);
+      });
+
+      it('refuses a path that climbs out of the project', async () => {
+        expect(await reachesWithoutLink(testDir, '../elsewhere/a.md')).toBe(false);
+      });
+
+      it('still checks a project opened through a link of its own', async () => {
+        await fs.mkdir(path.join(testDir, '.clinerules', 'workflows'), { recursive: true });
+        const alias = path.join(outside, 'alias');
+        await linkDir(testDir, alias);
+        expect(await reachesWithoutLink(alias, '.clinerules/workflows')).toBe(true);
+        await fs.rm(path.join(testDir, '.clinerules', 'workflows'), { recursive: true });
+        await linkDir(outside, path.join(testDir, '.clinerules', 'workflows'));
+        expect(await reachesWithoutLink(alias, '.clinerules/workflows')).toBe(false);
+      });
+    });
+
+    it('does not find commands in a linked folder (files layout, as Cline wrote them)', async () => {
+      await fs.writeFile(path.join(outside, 'openspec-proposal.md'), command('proposal'));
+      await fs.mkdir(path.join(testDir, '.clinerules'), { recursive: true });
+      await linkDir(outside, path.join(testDir, '.clinerules', 'workflows'));
+
+      const result = await detectLegacySlashCommands(testDir);
+
+      expect(result.files.filter((f) => f.startsWith('.clinerules/'))).toEqual([]);
+    });
+
+    it('does not find commands under a linked parent folder (folder layout, as Claude wrote them)', async () => {
+      await fs.mkdir(path.join(outside, 'openspec'), { recursive: true });
+      await fs.writeFile(path.join(outside, 'openspec', 'proposal.md'), command('proposal'));
+      await fs.mkdir(path.join(testDir, '.claude'), { recursive: true });
+      await linkDir(outside, path.join(testDir, '.claude', 'commands'));
+
+      const result = await detectLegacySlashCommands(testDir);
+
+      expect(result.directories).not.toContain('.claude/commands/openspec');
+      expect(result.files.filter((f) => f.startsWith('.claude/'))).toEqual([]);
+    });
+
+    it('does not find openspec/AGENTS.md when openspec/ is linked', async () => {
+      await fs.rm(path.join(testDir, 'openspec'), { recursive: true });
+      await fs.writeFile(path.join(outside, 'AGENTS.md'), 'shared instructions\n');
+      await linkDir(outside, path.join(testDir, 'openspec'));
+
+      const result = await detectLegacyStructureFiles(testDir);
+
+      expect(result.hasOpenspecAgents).toBe(false);
+    });
+
+    it('never deletes through a link, even when handed such a path', async () => {
+      // A detection built elsewhere, naming linked paths outright.
+      await fs.writeFile(path.join(outside, 'openspec-proposal.md'), command('proposal'));
+      await fs.mkdir(path.join(outside, 'openspec'), { recursive: true });
+      await fs.writeFile(path.join(outside, 'openspec', 'proposal.md'), command('proposal'));
+      await fs.writeFile(path.join(outside, 'AGENTS.md'), 'shared instructions\n');
+      await fs.mkdir(path.join(testDir, '.clinerules'), { recursive: true });
+      await linkDir(outside, path.join(testDir, '.clinerules', 'workflows'));
+      await fs.mkdir(path.join(testDir, '.claude'), { recursive: true });
+      await linkDir(outside, path.join(testDir, '.claude', 'commands'));
+      await fs.rm(path.join(testDir, 'openspec'), { recursive: true });
+      await linkDir(outside, path.join(testDir, 'openspec'));
+      const before = await outsideFiles();
+
+      const result = await cleanupLegacyArtifacts(testDir, {
+        configFiles: [],
+        configFilesToUpdate: [],
+        slashCommandDirs: ['.claude/commands/openspec'],
+        slashCommandFiles: ['.clinerules/workflows/openspec-proposal.md'],
+        globalSlashCommandFiles: [],
+        globalSlashCommandDetails: [],
+        hasOpenspecAgents: true,
+        hasProjectMd: false,
+        hasRootAgentsWithMarkers: false,
+        hasLegacyArtifacts: true,
+      });
+
+      expect(await outsideFiles()).toEqual(before);
+      expect(await fs.readdir(path.join(outside, 'openspec'))).toEqual(['proposal.md']);
+      expect(result.deletedFiles).toEqual([]);
+      expect(result.deletedDirs).toEqual([]);
+      expect(result.keptFiles).toEqual(
+        expect.arrayContaining([
+          '.claude/commands/openspec',
+          '.clinerules/workflows/openspec-proposal.md',
+          'openspec/AGENTS.md',
+        ])
+      );
+    });
+
+    it('never calls a linked file safe to remove without asking', async () => {
+      // Real files release 0.23.0 wrote: without the link they would be safe.
+      const fixtures = path.join(__dirname, '..', 'fixtures', 'released-output');
+      const dir = path.join(outside, 'openspec');
+      await fs.mkdir(dir, { recursive: true });
+      for (const name of ['apply', 'archive', 'proposal']) {
+        await fs.copyFile(path.join(fixtures, `v0.23.0-claude-command-${name}.md`), path.join(dir, `${name}.md`));
+      }
+      const detection = {
+        configFiles: [],
+        configFilesToUpdate: [],
+        slashCommandDirs: ['.claude/commands/openspec'],
+        slashCommandFiles: [],
+        globalSlashCommandFiles: [],
+        globalSlashCommandDetails: [],
+        hasOpenspecAgents: false,
+        hasProjectMd: false,
+        hasRootAgentsWithMarkers: false,
+        hasLegacyArtifacts: true,
+      };
+      // In place, the same files are safe to remove.
+      await fs.mkdir(path.join(testDir, '.claude', 'commands'), { recursive: true });
+      await fs.cp(dir, path.join(testDir, '.claude', 'commands', 'openspec'), { recursive: true });
+      expect(await legacyCleanupDeletesOnlyReleasedOutput(testDir, detection)).toBe(true);
+
+      // Reached through a linked parent folder, they are not.
+      await fs.rm(path.join(testDir, '.claude', 'commands'), { recursive: true });
+      await linkDir(outside, path.join(testDir, '.claude', 'commands'));
+      expect(await legacyCleanupDeletesOnlyReleasedOutput(testDir, detection)).toBe(false);
+    });
+  });
+
   describe('formatCleanupSummary', () => {
     it('should format deleted files', () => {
       const result = {
@@ -774,7 +1004,7 @@ ${OPENSPEC_MARKERS.end}`);
       };
 
       const summary = formatCleanupSummary(result);
-      expect(summary).toContain('✓ Removed .claude/commands/openspec/ (replaced by OpenSpec skills and commands)');
+      expect(summary).toContain('✓ Removed .claude/commands/openspec/ (replaced by OpenSpec skills)');
     });
 
     it('should format modified files', () => {
@@ -871,7 +1101,8 @@ ${OPENSPEC_MARKERS.end}`);
       expect(summary).toContain('Files to update');
       expect(summary).toContain('• CLAUDE.md');
       // Should NOT be in removals
-      expect(summary).not.toContain('No user content to preserve');
+      expect(summary).not.toContain('Files to remove');
+      expect(summary).not.toContain('Back up any custom content');
     });
 
     it('should format files to be updated', () => {
@@ -910,6 +1141,7 @@ ${OPENSPEC_MARKERS.end}`);
       const summary = formatDetectionSummary(detection);
       expect(summary).toContain('Files to remove');
       expect(summary).toContain('• .claude/commands/openspec/');
+      expect(summary).toContain('These files will be deleted entirely. Back up any custom content before proceeding:');
     });
 
     it('should format slash command files', () => {
@@ -928,9 +1160,10 @@ ${OPENSPEC_MARKERS.end}`);
       const summary = formatDetectionSummary(detection);
       expect(summary).toContain('Files to remove');
       expect(summary).toContain('• .cursor/commands/openspec-proposal.md');
+      expect(summary).toContain('These files will be deleted entirely. Back up any custom content before proceeding:');
     });
 
-    it('should format openspec/AGENTS.md', () => {
+    it('should warn that openspec/AGENTS.md will be deleted entirely without claiming it has no user content', () => {
       const detection = {
         configFiles: [],
         configFilesToUpdate: [],
@@ -946,6 +1179,8 @@ ${OPENSPEC_MARKERS.end}`);
       const summary = formatDetectionSummary(detection);
       expect(summary).toContain('Files to remove');
       expect(summary).toContain('• openspec/AGENTS.md');
+      expect(summary).toContain('These files will be deleted entirely. Back up any custom content before proceeding:');
+      expect(summary).not.toContain('No user content to preserve');
     });
 
     it('should include attention section for project.md', () => {
@@ -966,7 +1201,8 @@ ${OPENSPEC_MARKERS.end}`);
       expect(summary).toContain('• openspec/project.md');
       expect(summary).toContain('won\'t delete this file');
       expect(summary).toContain('config.yaml');
-      expect(summary).toContain('"context:"');
+      expect(summary).toContain('Ask your AI assistant');
+      expect(summary).toContain('rules for the matching artifacts');
     });
 
     it('should include attention section with other legacy artifacts', () => {
@@ -1068,19 +1304,26 @@ ${OPENSPEC_MARKERS.end}`);
       expect(hint).toContain('openspec/project.md');
       expect(hint).toContain('won\'t delete this file');
       expect(hint).toContain('config.yaml');
-      expect(hint).toContain('"context:"');
+      expect(hint).toContain('Ask your AI assistant');
     });
 
-    it('should include actionable instructions', () => {
+    it('should include a pasteable AI-assisted migration request', () => {
       const hint = formatProjectMdMigrationHint();
-      expect(hint).toContain('move any useful content');
-      expect(hint).toContain('delete the file when ready');
+      expect(hint).toContain('Review openspec/project.md');
+      expect(hint).toContain('migrate its useful content to');
+      expect(hint).toContain('Do not delete project.md');
+      expect(hint).toContain('Review config.yaml, then delete project.md when ready');
     });
 
-    it('should explain the new context section benefits', () => {
+    it('should guide the agent to distill and route the content', () => {
       const hint = formatProjectMdMigrationHint();
-      expect(hint).toContain('included in every OpenSpec request');
-      expect(hint).toContain('reliably');
+      expect(hint).toContain('Keep context concise');
+      expect(hint).toContain('only project-wide');
+      expect(hint).toContain('artifact creation, apply, and archive');
+      expect(hint).toContain('rules for the matching artifacts');
+      expect(hint).toContain('matching operations entry');
+      expect(hint).toContain('Leave out generic');
+      expect(hint).toContain('outdated, or verbose material');
     });
   });
 
@@ -1102,6 +1345,7 @@ ${OPENSPEC_MARKERS.end}`);
       expect(LEGACY_SLASH_COMMAND_PATHS['claude']).toEqual({
         type: 'directory',
         path: '.claude/commands/openspec',
+        managedFileNames: ['proposal.md', 'apply.md', 'archive.md'],
       });
 
       expect(LEGACY_SLASH_COMMAND_PATHS['cursor']).toEqual({
@@ -1112,6 +1356,16 @@ ${OPENSPEC_MARKERS.end}`);
       expect(LEGACY_SLASH_COMMAND_PATHS['devin']).toEqual({
         type: 'files',
         pattern: '.windsurf/workflows/openspec-*.md',
+      });
+
+      expect(LEGACY_SLASH_COMMAND_PATHS['kilocode']).toEqual({
+        type: 'files',
+        pattern: [
+          ...ALL_WORKFLOWS.map(workflow => `.kilocode/workflows/opsx-${workflow}.md`),
+          '.kilocode/workflows/openspec-proposal.md',
+          '.kilocode/workflows/openspec-apply.md',
+          '.kilocode/workflows/openspec-archive.md',
+        ],
       });
     });
 
@@ -1124,6 +1378,8 @@ ${OPENSPEC_MARKERS.end}`);
 
       // Pi was never a pre-1.0 legacy tool
       expect(LEGACY_SLASH_COMMAND_PATHS).not.toHaveProperty('pi');
+      // Junie support landed after the opsx rename; it never had openspec-* files
+      expect(LEGACY_SLASH_COMMAND_PATHS).not.toHaveProperty('junie');
     });
 
     it('should use the repo-local compatibility glob pattern for Codex prompt detection', () => {
@@ -1416,6 +1672,57 @@ ${OPENSPEC_MARKERS.end}`);
 
       const tools = getToolsFromLegacyArtifacts(detection);
       expect(tools).toHaveLength(0);
+    });
+  });
+
+  describe('omitToolLegacyArtifacts', () => {
+    const baseDetection = () => ({
+      configFiles: [],
+      configFilesToUpdate: [],
+      slashCommandDirs: ['.claude/commands/openspec'],
+      slashCommandFiles: ['.codex/prompts/openspec-explore.md', '.cursor/commands/openspec-apply.md'],
+      globalSlashCommandFiles: [],
+      hasOpenspecAgents: false,
+      hasProjectMd: false,
+      hasRootAgentsWithMarkers: false,
+      hasLegacyArtifacts: true,
+    });
+
+    it('removes only the named tool\'s repo-local artifacts', () => {
+      const result = omitToolLegacyArtifacts(baseDetection(), ['codex']);
+      expect(result.slashCommandFiles).toEqual(['.cursor/commands/openspec-apply.md']);
+      // Other tools' files and directories are untouched.
+      expect(result.slashCommandDirs).toEqual(['.claude/commands/openspec']);
+      expect(result.hasLegacyArtifacts).toBe(true);
+    });
+
+    it('recomputes hasLegacyArtifacts to false when nothing is left', () => {
+      const detection = {
+        ...baseDetection(),
+        slashCommandDirs: [],
+        slashCommandFiles: ['.codex/prompts/openspec-explore.md'],
+      };
+      const result = omitToolLegacyArtifacts(detection, ['codex']);
+      expect(result.slashCommandFiles).toEqual([]);
+      expect(result.hasLegacyArtifacts).toBe(false);
+    });
+
+    it('returns the detection unchanged when no tools are skipped', () => {
+      const detection = baseDetection();
+      expect(omitToolLegacyArtifacts(detection, [])).toBe(detection);
+    });
+
+    it('omits backslash-delimited paths for the skipped tool (Windows)', () => {
+      // Defensive: `legacyToolIdForFile` normalizes separators, so a
+      // Windows-style path must map to `codex` and be filtered too.
+      const detection = {
+        ...baseDetection(),
+        slashCommandDirs: [],
+        slashCommandFiles: ['.codex\\prompts\\openspec-explore.md'],
+      };
+      const result = omitToolLegacyArtifacts(detection, ['codex']);
+      expect(result.slashCommandFiles).toEqual([]);
+      expect(result.hasLegacyArtifacts).toBe(false);
     });
   });
 });

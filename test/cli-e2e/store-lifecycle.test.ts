@@ -4,7 +4,7 @@ import { promises as fs, realpathSync } from 'fs';
 import path from 'path';
 import { tmpdir } from 'os';
 import { promisify } from 'util';
-import { runCLI } from '../helpers/run-cli.js';
+import { runCLI, testBinary } from '../helpers/run-cli.js';
 import { cleanupTempPath } from '../helpers/temp-cleanup.js';
 
 const execFileAsync = promisify(execFile);
@@ -423,7 +423,14 @@ describe('standalone store lifecycle journey', () => {
       { env: machineB, cwd: base }
     );
     expect(status.exitCode).toBe(0);
-    expect(status.stdout).toContain('All artifacts complete!');
+    expect(status.stdout).toContain('All planning artifacts complete!');
+
+    const statusJson = await runCLI(
+      ['status', '--change', changeId, '--store', STORE_ID, '--json'],
+      { env: machineB, cwd: base }
+    );
+    expect(statusJson.exitCode).toBe(0);
+    expect(JSON.parse(statusJson.stdout).nextSteps[0]).toContain(`--store ${STORE_ID}`);
 
     const validated = await runCLI(
       ['validate', changeId, '--store', STORE_ID],
@@ -473,7 +480,11 @@ describe('standalone store lifecycle journey', () => {
         path.join(env.XDG_DATA_HOME as string, 'openspec'),
         new Set()
       );
-      expect(dataEntries).toEqual(['stores/', 'stores/registry.yaml']);
+      // The standalone binary also keeps its built-in schemas here.
+      const planningState = testBinary
+        ? dataEntries.filter((entry) => !entry.startsWith('binary-schemas/'))
+        : dataEntries;
+      expect(planningState).toEqual(['stores/', 'stores/registry.yaml']);
     }
   });
 

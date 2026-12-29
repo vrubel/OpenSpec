@@ -16,11 +16,17 @@ export { ArtifactGraph } from './graph.js';
 
 // State detection
 export { detectCompleted } from './state.js';
-export { artifactOutputExists, isGlobPattern, resolveArtifactOutputs } from './outputs.js';
+export {
+  artifactOutputExists,
+  isGlobPattern,
+  resolveArtifactOutputPath,
+  resolveArtifactOutputs,
+} from './outputs.js';
 
 // Schema resolution
 export {
   resolveSchema,
+  loadSchemaFromDir,
   listSchemas,
   listSchemasWithInfo,
   getSchemaDir,

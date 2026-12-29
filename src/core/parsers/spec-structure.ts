@@ -1,12 +1,15 @@
 import { buildCodeFenceMask } from './code-fence.js';
+import {
+  normalizeRequirementName,
+  REQUIREMENTS_SECTION_HEADER_REGEX as REQUIREMENTS_SECTION_HEADER,
+} from './requirement-blocks.js';
 
-const REQUIREMENTS_SECTION_HEADER = /^##\s+Requirements\s*$/i;
 const TOP_LEVEL_SECTION_HEADER = /^##\s+/;
-const DELTA_HEADER = /^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements\s*$/i;
-const REQUIREMENT_HEADER = /^###\s+Requirement:\s*(.+)\s*$/i;
+const DELTA_HEADER = /^##\s+(ADDED|MODIFIED|REMOVED|RENAMED)\s+Requirements(?:[ \t]+#+)?\s*$/i;
+const REQUIREMENT_HEADER = /^###\s*Requirement:\s*(.+)\s*$/i;
 
 export interface MainSpecStructureIssue {
-  kind: 'delta-header' | 'requirement-outside-requirements';
+  kind: 'delta-header' | 'requirement-outside-requirements' | 'duplicate-requirement';
   line: number;
   header: string;
   message: string;
@@ -17,6 +20,7 @@ export function findMainSpecStructureIssues(content: string): MainSpecStructureI
   const stripped = stripFencedCodeBlocksPreservingLines(normalized);
   const lines = stripped.split('\n');
   const issues: MainSpecStructureIssue[] = [];
+  const requirementLines = new Map<string, number>();
 
   const requirementsHeaderIndex = lines.findIndex(line => REQUIREMENTS_SECTION_HEADER.test(line));
   let requirementsEndIndex = lines.length;
@@ -44,7 +48,7 @@ export function findMainSpecStructureIssues(content: string): MainSpecStructureI
         header: trimmed,
         message:
           `Main spec contains delta header "${trimmed}". ` +
-          'Delta headers are only valid inside openspec/changes/<name>/specs/<capability>/spec.md ' +
+          'Delta headers are only valid inside openspec/changes/<name>/specs/<capability-path>/spec.md ' +
           'and truncate the parsed ## Requirements section.',
       });
       continue;
@@ -69,6 +73,24 @@ export function findMainSpecStructureIssues(content: string): MainSpecStructureI
           `Requirement header "${trimmed}" appears outside the main ## Requirements section. ` +
           'Main specs only parse requirements inside that section, so this requirement is currently invisible to validate, list, and archive.',
       });
+      continue;
+    }
+
+    // The same name every other reader uses, so a closed heading
+    // (`### Requirement: Foo ###`) duplicates `### Requirement: Foo`.
+    const requirementName = normalizeRequirementName(requirementMatch[1]);
+    const previousLine = requirementLines.get(requirementName);
+    if (previousLine !== undefined) {
+      issues.push({
+        kind: 'duplicate-requirement',
+        line: i + 1,
+        header: trimmed,
+        message:
+          `Requirement header "${trimmed}" duplicates the requirement declared on line ${previousLine}. ` +
+          'Requirement names must be unique so spec updates cannot discard one block while updating another.',
+      });
+    } else {
+      requirementLines.set(requirementName, i + 1);
     }
   }
 

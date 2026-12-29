@@ -16,6 +16,7 @@ export const DeltaSchema = z.object({
   requirement: RequirementSchema.optional(),
   requirements: z.array(RequirementSchema).optional(),
   rename: z.object({
+    requirement: z.string().optional(), // set when renaming a scenario
     from: z.string(),
     to: z.string(),
   }).optional(),

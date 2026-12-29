@@ -169,8 +169,10 @@ describe('command completion registry', () => {
       'context',
       'doctor',
       'instructions',
+      'lifecycle actions',
       'list',
       'new change',
+      'schemas',
       'show',
       'status',
       'validate',
@@ -206,6 +208,7 @@ describe('command completion registry', () => {
     expect(newChange?.flags.map((flag) => flag.name)).toEqual([
       'description',
       'goal',
+      'preset',
       'schema',
       'json',
       'store',
@@ -219,7 +222,16 @@ describe('command completion registry', () => {
   });
 
   it('advertises --store on the supported root-selection commands', () => {
-    for (const name of ['list', 'show', 'validate', 'archive', 'status', 'instructions', 'view']) {
+    for (const name of [
+      'list',
+      'show',
+      'validate',
+      'archive',
+      'status',
+      'instructions',
+      'schemas',
+      'view',
+    ]) {
       const entry = command(name);
       const store = entry?.flags.find((flag) => flag.name === 'store');
       expect(store, `${name} --store flag`).toBeDefined();
@@ -235,6 +247,8 @@ describe('command completion registry', () => {
       'setup',
       'register',
       'unregister',
+      'bind',
+      'unbind',
       'remove',
       'list',
       'ls',
