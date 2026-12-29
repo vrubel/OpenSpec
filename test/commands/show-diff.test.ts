@@ -535,6 +535,18 @@ describe('openspec show --diff', () => {
     }
   });
 
+  it('text mode: reports a RENAMED scenario as the only delta', async () => {
+    await fs.writeFile(path.join(changesDir, 'auth-update', 'specs', 'auth', 'spec.md'), [
+      '## RENAMED Scenarios',
+      '- REQUIREMENT: `### Requirement: User login`',
+      '- FROM: `#### Scenario: Valid credentials`',
+      '- TO: `#### Scenario: Successful login`',
+    ].join('\n'));
+    const output = run(['show', 'auth-update', '--diff']);
+    expect(output).toContain('RENAMED Scenario in "User login": Valid credentials → Successful login');
+    expect(output).not.toContain('No delta specs to diff');
+  });
+
   // Task 5.6: RENAMED + MODIFIED with base lookup by old name
   it('text mode: RENAMED + MODIFIED looks up base by old name', async () => {
     const deltaSpec = [

@@ -904,12 +904,12 @@ export function parseScenarioBlocks(requirementRaw: string): ScenarioBlock[] {
   return scenarios;
 }
 
-/** Resolve a scenario label exactly as the MODIFIED loss check does. */
+/** Only explicit scenarios can be renamed. MODIFIED also protects unlabeled prose. */
 export function renameScenarioHeader(requirementRaw: string, from: string, to: string): string {
   const lines = requirementRaw.split('\n');
   const mask = buildCodeFenceMask(lines);
   const index = lines.findIndex(
-    (line, i) => scenarioHeaderAt(lines, mask, i) && scenarioNameAt(line) === from
+    (line, i) => scenarioHeaderAt(lines, mask, i) && isScenarioLabeledHeader(line) && scenarioNameAt(line) === from
   );
   if (index === -1) return requirementRaw;
   lines[index] = `#### Scenario: ${to}`;

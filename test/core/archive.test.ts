@@ -1261,6 +1261,33 @@ Then expected result happens`;
         expect(updated).toContain('#### Scenario: Rejection');
       });
 
+      it('renames only labeled scenarios even when prose headings match FROM and TO', async () => {
+        const mainSpec = await setup('rename-with-notes', renameEntry('Notes', 'Details'));
+        const prose = '#### Notes\nKeep these notes.\n\n#### Details\nKeep these details.\n\n';
+        const before = canon.replace('#### Scenario: Old name', prose + '#### Scenario: Notes');
+        await fs.writeFile(mainSpec, before);
+        await archiveCommand.execute('rename-with-notes', { yes: true });
+        expect(process.exitCode).toBeUndefined();
+        expect(await fs.readFile(mainSpec, 'utf8')).toContain(prose + '#### Scenario: Details\n- **WHEN** the user logs in');
+      });
+
+      it('refuses to rename prose when there is no labeled source scenario', async () => {
+        const mainSpec = await setup('rename-prose', renameEntry('Notes', 'Details'));
+        const before = canon.replace('#### Scenario: Old name', '#### Notes');
+        await fs.writeFile(mainSpec, before);
+        await archiveCommand.execute('rename-prose', { yes: true });
+        expect(process.exitCode).toBe(1);
+        expect(console.log).toHaveBeenCalledWith(expect.stringContaining('source scenario "#### Scenario: Notes" not found'));
+        expect(await fs.readFile(mainSpec, 'utf8')).toBe(before);
+      });
+
+      it('does not accept a prose heading as the renamed scenario in MODIFIED', async () => {
+        const delta = renameEntry('Old name', 'Details') + '\n## MODIFIED Requirements\n\n' +
+          canon.slice(canon.indexOf('### Requirement: Login')).replace('#### Scenario: Old name', '#### Details');
+        const mainSpec = await setup('rename-prose-target', delta);
+        await expectAbort('rename-prose-target', mainSpec, 'MODIFIED block of this requirement does not contain "#### Scenario: Details"');
+      });
+
       it('aborts when FROM is not a scenario of the requirement', async () => {
         const mainSpec = await setup('rename-scenario-no-from', renameEntry('Missing', 'New name'));
         await expectAbort('rename-scenario-no-from', mainSpec, 'RENAMED Scenarios failed for "### Requirement: Login" - source scenario "#### Scenario: Missing" not found');

@@ -57,7 +57,7 @@ interface RequirementDiff {
   requirementName: string;
   raw: string;
   diff?: string;
-  rename?: { from: string; to: string };
+  rename?: Delta['rename'];
   warning?: string;
 }
 
@@ -267,6 +267,11 @@ export class ChangeCommand {
         results.push({ capability, operation: 'RENAMED', requirementName: rename.to, raw: '', rename });
       }
 
+      for (const rename of plan.renamedScenarios) {
+        if (rename.incomplete) continue;
+        results.push({ capability, operation: 'RENAMED', requirementName: rename.requirement, raw: '', rename });
+      }
+
       for (const block of plan.modified) {
         const entry: RequirementDiff = {
           capability,
@@ -398,7 +403,11 @@ export class ChangeCommand {
           break;
 
         case 'RENAMED':
-          console.log(chalk.cyan.bold(`  RENAMED: ${r.rename?.from} → ${r.rename?.to}`));
+          if (r.rename?.requirement) {
+            console.log(chalk.cyan.bold(`  RENAMED Scenario in "${r.requirementName}": ${r.rename.from} → ${r.rename.to}`));
+          } else {
+            console.log(chalk.cyan.bold(`  RENAMED: ${r.rename?.from} → ${r.rename?.to}`));
+          }
           console.log();
           break;
 

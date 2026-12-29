@@ -18,6 +18,7 @@ import {
   isUnrecognizedDeltaSection,
   parseDeltaSpec,
   parseScenarioBlocks,
+  isScenarioLabeledHeader,
   renameScenarioHeader,
   findFrontmatterEnd,
   normalizeRequirementName,
@@ -529,6 +530,10 @@ export async function buildUpdatedSpec(
   // requirement as it stands after them), before MODIFIED (so the dropped-
   // scenario check below compares against the renamed baseline). Counted
   // with renames.
+  const labeledScenarioNames = (block: RequirementBlock) =>
+    parseScenarioBlocks(block.raw)
+      .filter((sc) => isScenarioLabeledHeader(sc.raw.split('\n', 1)[0]))
+      .map((sc) => sc.name);
   const modifiedByKey = new Map(plan.modified.map((m) => [normalizeRequirementName(m.name), m] as const));
   for (const rs of plan.renamedScenarios) {
     if (rs.incomplete) {
@@ -542,7 +547,7 @@ export async function buildUpdatedSpec(
     if (!block) {
       throw new Error(`${label} - requirement not found`);
     }
-    const scenarioNames = parseScenarioBlocks(block.raw).map((sc) => sc.name);
+    const scenarioNames = labeledScenarioNames(block);
     if (!scenarioNames.includes(rs.from)) {
       throw new Error(`${label} - source scenario "#### Scenario: ${rs.from}" not found`);
     }
@@ -550,7 +555,7 @@ export async function buildUpdatedSpec(
       throw new Error(`${label} - target scenario "#### Scenario: ${rs.to}" already exists`);
     }
     const mod = modifiedByKey.get(key);
-    if (mod && !parseScenarioBlocks(mod.raw).some((sc) => sc.name === rs.to)) {
+    if (mod && !labeledScenarioNames(mod).includes(rs.to)) {
       throw new Error(
         `${label} - MODIFIED block of this requirement does not contain "#### Scenario: ${rs.to}"`
       );
